@@ -105,3 +105,30 @@ python3 yeelight.py --subnet 192.168.1.0/24 status   # força a sub-rede pro fal
 ```
 
 Sem `--ip`, tenta SSDP e cai pro scan do `/24` se não achar nada.
+
+## App Windows (`app.py`)
+
+Janela simples (customtkinter): botão de liga/desliga e slider de
+brilho com botão "Aplicar". Descobre a lâmpada sozinho ao abrir
+(cache do último IP + rescan manual).
+
+```
+python app.py
+```
+
+Build local do `.exe` (precisa rodar no Windows, não no WSL — ver
+`build.ps1`):
+
+```
+pip install customtkinter pyinstaller
+pyinstaller --onefile --windowed --name YeelightControl app.py
+```
+
+### Release automática (GitHub Actions)
+
+`.github/workflows/build.yml` builda o `.exe` num runner Windows e:
+- em qualquer push/dispatch: publica o `.exe` como build artifact;
+- em push de uma tag `v*` (ex: `v1.0.0`): cria um Release no GitHub
+  com o `.exe` anexado.
+
+Pra gerar um release: `git tag v1.0.0 && git push origin v1.0.0`.
