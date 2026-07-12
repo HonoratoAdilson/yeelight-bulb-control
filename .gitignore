@@ -1,0 +1,13 @@
+# Build artifacts (regenerados por build.ps1)
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
+
+# Logs e caches locais
+*.log
+
+# Config/cache de runtime (IP da lâmpada, se algum dia cair aqui)
+config.json
+error.log
