@@ -1,9 +1,57 @@
-# Yeelight LAN Control — notas e wrapper
+# Yeelight Control
 
-Investigação da API local (LAN Control) da lâmpada Yeelight, como
-alternativa ao app oficial. Protocolo é JSON-RPC simples sobre TCP, sem
-autenticação nenhuma — qualquer host na mesma rede local pode controlar
-o dispositivo.
+Aplicativo para Windows que controla uma lâmpada Yeelight Color pela rede local.
+Ative o **Controle LAN** no app da Yeelight e conecte o computador à mesma rede da lâmpada.
+Abra `YeelightControl.exe` ou siga as [instruções para executar o código](#executar-e-empacotar).
+
+<img src="docs/yeelight-control.png" width="600" alt="Yeelight Control com a lâmpada simulada acesa no preset Leitura, a 3500 K e 65% de brilho">
+
+## Controles
+
+O cabeçalho permanece visível durante a rolagem. O ícone mostra uma prévia
+aproximada do tom e do brilho. O botão **Ligar**/**Desligar** mostra a ação
+disponível. A indicação de conexão é separada, para distinguir uma lâmpada
+apagada de uma lâmpada inacessível.
+
+O app consulta o estado a cada quatro segundos enquanto conectado. O ícone ao
+lado de **Conectada** faz a leitura na hora. Uma falha isolada não muda a tela.
+Na segunda seguida, o app mostra **Sem conexão** e passa a procurar a lâmpada
+sozinho a cada oito segundos, no último endereço e por SSDP. **Procurar lâmpada**
+também varre a rede.
+
+Todos os controles funcionam com Tab, Enter, Espaço e, nas barras, as setas.
+
+- **Temperatura** vai de 1700 K a 6500 K. Arraste a faixa ou ajuste em passos
+  de 100 K com os botões **−** e **+**. O lado esquerdo é mais quente.
+- **Brilho** vai de 1% a 100%. As duas barras atualizam a prévia durante o
+  arraste e aplicam o ajuste ao soltar. Também aceitam as setas, Home e End.
+- **Cores** oferece sete atalhos e um seletor de cor. O cabeçalho passa a
+  exibir o código RGB em hexadecimal. Ajuste a temperatura para voltar ao branco.
+
+### Presets
+
+| Preset | Temperatura | Brilho |
+|---|---:|---:|
+| Noite | 1700 K | 10% |
+| Relaxar | 2700 K | 35% |
+| Leitura | 3500 K | 65% |
+| Foco | 5000 K | 90% |
+| Fria | 6500 K | 100% |
+
+**Salvar preset** guarda o brilho e o tom ativo (temperatura ou cor) com o nome
+escolhido. Os presets pessoais ficam abaixo das cores. Use o mesmo nome para
+substituir um preset pessoal ou clique em **Excluir** para removê-lo. Escolher
+um preset ou uma cor também acende a lâmpada se ela estiver apagada.
+
+Os presets e o último IP ficam em `%APPDATA%\YeelightControl\config.json`.
+Perdas de conexão e comandos recusados são registrados em
+`%APPDATA%\YeelightControl\error.log`, limitado a 256 KB mais uma cópia anterior.
+
+## Notas sobre o protocolo
+
+O app usa os comandos de [controle local da Yeelight](https://www.yeelight.com/download/Yeelight_Inter-Operation_Spec.pdf).
+O protocolo usa JSON-RPC sobre TCP sem autenticação. Qualquer equipamento na
+mesma rede local pode controlar o dispositivo.
 
 ## Dispositivo encontrado
 
@@ -104,31 +152,56 @@ python3 yeelight.py --ip 192.168.1.107 status        # pula discovery
 python3 yeelight.py --subnet 192.168.1.0/24 status   # força a sub-rede pro fallback de scan
 ```
 
-Sem `--ip`, tenta SSDP e cai pro scan do `/24` se não achar nada.
+Sem `--ip`, procura por SSDP em todas as interfaces de rede e, 0,7 s depois,
+começa também o scan do `/24`. Vale a primeira lâmpada que responder a uma leitura.
 
-## App Windows (`app.py`)
+## Executar e empacotar
 
-Janela simples (customtkinter): botão de liga/desliga e slider de
-brilho com botão "Aplicar". Descobre a lâmpada sozinho ao abrir
-(cache do último IP + rescan manual).
+Use Python 3.12 com Tk. Na pasta do projeto, execute no PowerShell
 
-```
+```powershell
+python -m pip install -r requirements.txt
 python app.py
 ```
 
-Build local do `.exe` (precisa rodar no Windows, não no WSL — ver
-`build.ps1`):
+Para rodar os testes com uma lâmpada simulada, use
 
+```powershell
+python -m unittest discover -s tests -v
 ```
-pip install customtkinter pyinstaller
-pyinstaller --onefile --windowed --name YeelightControl app.py
+
+Os testes da janela precisam de uma tela gráfica. No Linux sem tela,
+use `xvfb-run -a python -m unittest discover -s tests -v` com o Xvfb instalado.
+
+Para criar o executável independente no Windows, execute
+
+```powershell
+.\build.ps1
 ```
+
+O script instala as dependências e gera `dist\YeelightControl.exe`. O arquivo
+`assets\yeelight.ico` fornece o ícone do executável e da janela em dez tamanhos,
+de 16 a 256 pixels. A versão exibida pelo Windows fica em `assets\version_info.txt`.
+
+### Aviso do SmartScreen
+
+O executável não tem assinatura digital. Quando ele é baixado da internet, o
+Windows mostra **O Windows protegeu o computador**, e cada versão nova começa
+sem reputação. Nenhuma opção de empacotamento remove esse aviso.
+
+- **Se você baixou o executável** e confia na origem, clique em **Mais informações**
+  e em **Executar assim mesmo**. Outra opção é abrir **Propriedades**, marcar
+  **Desbloquear** e confirmar antes de abrir.
+- **Para distribuir sem aviso**, é preciso publicar na Microsoft Store ou assinar
+  com um certificado reconhecido. Mesmo assinado, o programa precisa
+  [acumular reputação](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation).
+
+Se o Controle Inteligente de Aplicativos do Windows 11 estiver ativo, ele pode
+bloquear programas sem assinatura sem oferecer essa opção.
 
 ### Release automática (GitHub Actions)
 
-`.github/workflows/build.yml` builda o `.exe` num runner Windows e:
-- em qualquer push/dispatch: publica o `.exe` como build artifact;
-- em push de uma tag `v*` (ex: `v1.0.0`): cria um Release no GitHub
-  com o `.exe` anexado.
-
-Pra gerar um release: `git tag v1.0.0 && git push origin v1.0.0`.
+O fluxo `.github/workflows/build.yml` roda os testes no Windows, usa o mesmo
+script e disponibiliza o executável como artefato. Pode ser iniciado manualmente
+ou pelo envio de uma tag `v*`. No segundo caso, também publica uma release com o
+executável anexado.

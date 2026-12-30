@@ -9,8 +9,16 @@
 #
 # Gera dist\YeelightControl.exe
 
-pip install --upgrade customtkinter pyinstaller
+$ErrorActionPreference = "Stop"
+Set-Location -LiteralPath $PSScriptRoot
 
-pyinstaller --onefile --windowed --name YeelightControl app.py
+python -m pip install -r requirements.txt "pyinstaller>=6,<7"
+if ($LASTEXITCODE -ne 0) { throw "Falha ao instalar dependencias" }
+
+python -m PyInstaller --onefile --windowed --name YeelightControl `
+    --icon "assets/yeelight.ico" --add-data "assets/yeelight.ico:assets" `
+    --version-file "assets/version_info.txt" --noupx `
+    --collect-data customtkinter app.py
+if ($LASTEXITCODE -ne 0) { throw "Falha ao empacotar o aplicativo" }
 
 Write-Output "Build feito: dist\YeelightControl.exe"
