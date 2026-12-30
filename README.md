@@ -1,134 +1,124 @@
-# Yeelight LAN Control — notas e wrapper
+# Yeelight Control
 
-Investigação da API local (LAN Control) da lâmpada Yeelight, como
-alternativa ao app oficial. Protocolo é JSON-RPC simples sobre TCP, sem
-autenticação nenhuma — qualquer host na mesma rede local pode controlar
-o dispositivo.
+**Português** · [English](README.en.md)
 
-## Dispositivo encontrado
+Aplicativo para Windows que controla uma lâmpada Yeelight Color direto pela rede
+local, sem nuvem, sem conta e sem o celular. Ajusta temperatura, brilho e cor, e
+guarda suas combinações como presets.
 
-| | |
-|---|---|
-| Hostname | `YeelightColorBulb-8628.local` |
-| IP (na rede de casa) | `192.168.1.107` (DHCP — pode mudar; considerar reserva no roteador) |
-| Porta | `55443/tcp` |
-| Modelo | `color` (bulbo de cor simples, sem camada de luz ambiente) |
-| Firmware | `65` |
+<img src="docs/yeelight-control.png" width="600" alt="Yeelight Control com a lâmpada acesa no preset Leitura, a 3500 K e 65% de brilho">
 
-## Como foi descoberto
+> Projeto independente, sem vínculo com a Yeelight ou a Xiaomi. As marcas
+> pertencem aos seus donos.
 
-O método "correto" do protocolo é SSDP: mandar um `M-SEARCH` multicast
-para `239.255.255.250:1982` com `ST: wifi_bulb` e ouvir a resposta, que
-inclui um header `Location: yeelight://<ip>:<port>`.
+## Instalar
 
-Isso **não funciona rodando dentro do WSL2**, porque o WSL2 fica atrás
-de uma sub-rede NAT própria (`172.21.64.0/20` neste caso) e multicast
-não atravessa esse NAT até a LAN física do roteador
-(`192.168.1.0/24`). Rodando o mesmo código direto no Windows/Mac/Linux
-"de verdade" na LAN, o SSDP deve funcionar de primeira.
+1. No app oficial da Yeelight, ative o **Controle LAN** da lâmpada.
+2. Baixe `YeelightControl.exe` na [página de releases](https://github.com/HonoratoAdilson/yeelight-bulb-control/releases/latest).
+3. Abra o arquivo com o computador na mesma rede da lâmpada. Não há instalador.
 
-Fallback usado aqui: varrer o `/24` da rede testando a porta `55443`
-em paralelo (ver `discover_scan` em `yeelight.py`). Foi assim que o
-dispositivo foi achado (`nmap -p 55443 -Pn --open 192.168.1.0/24`,
-depois portado para Python).
+**Requisitos:** Windows 11 de 64 bits. O Windows 10 deve funcionar, mas não foi
+testado. O app foi desenvolvido com uma lâmpada de modelo `color`. Outros modelos
+que usam o mesmo protocolo podem funcionar em parte.
 
-Detalhe que gerou falso-negativo na primeira tentativa: o timeout de
-conexão precisa ser generoso (usamos 1s) — a latência via NAT do WSL2
-até a lâmpada ficou em ~300-400ms, e um timeout de 0.3s descartava a
-conexão real antes dela completar.
+### Aviso do Windows ao abrir
 
-## Protocolo
+O Windows pode mostrar **O Windows protegeu o computador**, porque o executável
+não tem um certificado de assinatura da Microsoft. Se você baixou da página
+acima, clique em **Mais informações** e em **Executar assim mesmo**. Se o Controle
+Inteligente de Aplicativos do Windows 11 estiver ativo, ele pode bloquear o app
+sem oferecer essa opção.
 
-Conecta via TCP na porta 55443, manda uma linha JSON terminada em
-`\r\n`, recebe uma linha JSON de volta:
+### Conferir o download
 
-```
-→ {"id":1,"method":"get_prop","params":["power","bright"]}\r\n
-← {"id":1,"result":["on","100"]}
+A partir da versão 1.1.0, cada release é gerada pelo GitHub Actions com um
+[atestado de procedência](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations)
+assinado. Ele prova que o arquivo saiu do código deste repositório. Com o
+[GitHub CLI](https://cli.github.com), execute
+
+```powershell
+gh attestation verify YeelightControl.exe --repo HonoratoAdilson/yeelight-bulb-control
 ```
 
-Erros vêm como `{"id":1,"error":{"code":...,"message":"..."}}`.
+Sem o GitHub CLI, compare o resultado de `Get-FileHash YeelightControl.exe` com o
+arquivo `SHA256SUMS.txt` da mesma release.
 
-## Dados que dá pra ler (`get_prop`)
+## Usar
 
-| Campo | Exemplo lido | O que é |
-|---|---|---|
-| `power` | `on` | ligado/desligado |
-| `bright` | `1` | brilho, 1-100% |
-| `ct` | `3500` | temperatura de cor em Kelvin |
-| `rgb` | `16711680` | última cor RGB usada (inteiro 0xRRGGBB), fica salva mesmo fora do modo cor |
-| `hue` / `sat` | `359` / `100` | mesma cor em HSV |
-| `color_mode` | `2` | modo ativo: `1`=RGB, `2`=temperatura de cor, `3`=HSV |
-| `flowing` | `0` | se está rodando um efeito de transição (color flow) |
-| `delayoff` | `0` | minutos restantes do timer de auto-desligar (0 = nenhum) |
-| `music_on` | `0` | modo música ligado/desligado |
-| `name` | `''` | nome customizado salvo no firmware (vazio = nunca setado) |
-| `model` | `color` | modelo do dispositivo |
-| `fw_ver` | `65` | versão do firmware |
-| `bg_*`, `nl_br`, `active_mode` | `''` | específicos de luminárias com camada de luz ambiente — este modelo não tem, sempre vêm vazios |
+O botão **Ligar**/**Desligar** mostra a ação disponível. O ícone da lâmpada mostra
+uma prévia aproximada do tom e do brilho, e o cabeçalho separa uma lâmpada apagada
+de uma lâmpada sem conexão.
 
-Campo pedido que o firmware não reconhece/suporta volta como `""`, não
-como erro — então dá pra sempre pedir a lista cheia (`ALL_PROPS` em
-`yeelight.py`) sem medo de quebrar em modelos diferentes.
+- **Temperatura** vai de 1700 K a 6500 K. Arraste a faixa ou ajuste em passos
+  de 100 K com os botões **−** e **+**. O lado esquerdo é mais quente.
+- **Brilho** vai de 1% a 100%. As duas barras atualizam a prévia durante o
+  arraste e aplicam o ajuste ao soltar.
+- **Cores** oferece sete atalhos e um seletor de cor. Ajuste a temperatura para
+  voltar ao branco.
+- **Teclado:** use Tab, Enter e Espaço. Nas barras, use as setas, Home e End.
 
-Também dá pra consultar `cron_get` (timer de desligamento automático) —
-neste dispositivo veio vazio (`[]`), nenhum timer configurado.
+### Presets
 
-## Até onde a API vai
+| Preset | Temperatura | Brilho |
+|---|---:|---:|
+| Noite | 1700 K | 10% |
+| Relaxar | 2700 K | 35% |
+| Leitura | 3500 K | 65% |
+| Foco | 5000 K | 90% |
+| Fria | 6500 K | 100% |
 
-O que existe:
-- Estado completo e em tempo real (tudo listado acima).
-- **Notificações push**: mantendo a conexão TCP aberta, a lâmpada
-  manda sozinha `{"method":"props","params":{...}}` sempre que algo
-  muda — inclusive mudanças feitas pelo app oficial ou pelo
-  interruptor físico. Ainda não implementado no wrapper (próximo
-  passo natural: um `monitor()` que fica lendo esse socket).
+**Salvar preset** guarda o brilho e o tom ativo com o nome escolhido. Use o mesmo
+nome para substituir um preset pessoal ou clique em **Excluir** para removê-lo.
+Escolher um preset ou uma cor também acende a lâmpada se ela estiver apagada.
 
-O que **não** existe:
-- Histórico de uso / log de eventos.
-- Consumo de energia.
-- Timestamp de última alteração.
+### Se a lâmpada não aparecer
 
-É um protocolo de controle e leitura de estado atual, não de
-telemetria — não guarda nada além do estado corrente do dispositivo.
+- Confirme que o **Controle LAN** está ativo e que a lâmpada tem energia.
+- Conecte o computador à mesma rede da lâmpada. Redes de convidados costumam
+  isolar os aparelhos.
+- Clique em **Procurar lâmpada**. Além da busca normal, o app testa os endereços
+  da rede local.
+- Se o Firewall do Windows perguntar, permita o acesso em redes privadas.
 
-## Uso do wrapper (`yeelight.py`)
+Quando perde a conexão, o app procura a lâmpada sozinho a cada oito segundos.
+Se houver mais de uma lâmpada, ele usa a última conectada ou a primeira que responder.
 
-```
-python3 yeelight.py status                          # resumo (power/bright/mode/model)
-python3 yeelight.py props                            # todas as propriedades, raw
-python3 yeelight.py cron                             # timer de auto-desligar
-python3 yeelight.py on / off / toggle
+## Privacidade e segurança
 
-python3 yeelight.py --ip 192.168.1.107 status        # pula discovery
-python3 yeelight.py --subnet 192.168.1.0/24 status   # força a sub-rede pro fallback de scan
-```
+- O app fala só com a rede local. Não tem telemetria, conta nem atualização
+  automática.
+- Os presets e o último IP ficam em `%APPDATA%\YeelightControl\config.json`. O
+  registro de erros fica em `error.log`, na mesma pasta, com até 256 KB e uma
+  cópia anterior. Para remover tudo, apague a pasta e o executável.
+- O protocolo da Yeelight não tem senha nem criptografia. Com o **Controle LAN**
+  ativo, qualquer aparelho da sua rede pode controlar a lâmpada, com ou sem este app.
 
-Sem `--ip`, tenta SSDP e cai pro scan do `/24` se não achar nada.
+Para relatar uma falha de segurança, veja [SECURITY.md](SECURITY.md).
 
-## App Windows (`app.py`)
+## Desenvolver
 
-Janela simples (customtkinter): botão de liga/desliga e slider de
-brilho com botão "Aplicar". Descobre a lâmpada sozinho ao abrir
-(cache do último IP + rescan manual).
+Use Python 3.12 com Tk. Na pasta do projeto, execute
 
-```
+```powershell
+python -m pip install -r requirements.txt
 python app.py
+python -m unittest discover -s tests -v
 ```
 
-Build local do `.exe` (precisa rodar no Windows, não no WSL — ver
-`build.ps1`):
+Os testes usam lâmpadas simuladas e não acessam a rede local. Os da janela precisam
+de uma tela gráfica. No Linux sem tela, use `xvfb-run -a`.
 
-```
-pip install customtkinter pyinstaller
-pyinstaller --onefile --windowed --name YeelightControl app.py
-```
+`build.ps1` gera `dist\YeelightControl.exe` no Windows, com as versões exatas de
+`requirements-build.txt`. O fluxo `.github/workflows/build.yml` faz o mesmo a cada
+alteração. Para publicar, atualize a versão em `assets/version_info.txt` e envie
+uma tag igual, como `v1.1.0`.
 
-### Release automática (GitHub Actions)
+As [notas sobre o protocolo](docs/protocolo.md) explicam a comunicação com a
+lâmpada e o uso de `yeelight.py` pela linha de comando. Relatos e sugestões são
+bem-vindos nas [issues](https://github.com/HonoratoAdilson/yeelight-bulb-control/issues).
 
-`.github/workflows/build.yml` builda o `.exe` num runner Windows e:
-- em qualquer push/dispatch: publica o `.exe` como build artifact;
-- em push de uma tag `v*` (ex: `v1.0.0`): cria um Release no GitHub
-  com o `.exe` anexado.
+## Licença
 
-Pra gerar um release: `git tag v1.0.0 && git push origin v1.0.0`.
+[MIT](LICENSE). O executável inclui bibliotecas de terceiros, com as licenças
+reunidas em `THIRD_PARTY_LICENSES.txt` em cada release. O ícone da lâmpada foi
+criado com um gerador de imagens por IA.

@@ -11,17 +11,25 @@ Usage:
     python3 yeelight.py off
     python3 yeelight.py toggle
     python3 yeelight.py --subnet 192.168.1.0/24 on
-    python3 yeelight.py --ip 192.168.1.107 on
+    python3 yeelight.py --ip 192.168.1.50 on
 """
 
 import argparse
-import concurrent.futures
 import ipaddress
 import json
+import queue
+import select
 import socket
+import threading
 import time
 
 YEELIGHT_PORT = 55443
+CONNECT_TIMEOUT = 2
+
+# The last known address gets a head start over discovery, and SSDP over the
+# port scan, so the usual case needs no extra traffic.
+CACHE_HEAD_START = 0.4
+SCAN_DELAY = 0.7
 
 # Full set of properties the LAN Control protocol supports. Fields the
 # bulb doesn't implement (e.g. bg_* on models with no ambient light layer)
@@ -45,6 +53,10 @@ SSDP_MSG = (
 ).encode()
 
 
+class YeelightError(Exception):
+    """The lamp responded but rejected a request."""
+
+
 class Yeelight:
     def __init__(self, ip, port=YEELIGHT_PORT):
         self.ip = ip
@@ -56,12 +68,27 @@ class Yeelight:
         payload = json.dumps({"id": self._id, "method": method, "params": params}) + "\r\n"
         last_error = None
         for attempt in range(retries + 1):
-            with socket.create_connection((self.ip, self.port), timeout=5) as s:
+            try:
+                connection = socket.create_connection((self.ip, self.port), timeout=CONNECT_TIMEOUT)
+            except OSError as error:
+                # Nothing was sent yet, so even "toggle" is safe to try again.
+                if attempt:
+                    raise
+                last_error = error
+                time.sleep(0.3)
+                continue
+            with connection as s:
                 s.sendall(payload.encode())
                 s.settimeout(5)
-                data = s.recv(4096)
-            if data:
-                return json.loads(data.decode())
+                # A reply can span TCP packets or follow a "props" notification.
+                with s.makefile("rb") as stream:
+                    while line := stream.readline(65536):
+                        reply = json.loads(line)
+                        if reply.get("id") != self._id:
+                            continue
+                        if "error" in reply:
+                            raise YeelightError(reply["error"])
+                        return reply
             # The bulb sometimes accepts the TCP connection but sends nothing
             # back (closes immediately) when it's already busy with another
             # connection. Retrying a fresh connection resolves it.
@@ -87,76 +114,217 @@ class Yeelight:
     def set_bright(self, brightness: int, effect="smooth", duration=500):
         return self._call("set_bright", [brightness, effect, duration])
 
+    def set_ct_abx(self, kelvin: int, effect="smooth", duration=500):
+        return self._call("set_ct_abx", [kelvin, effect, duration])
+
+    def set_rgb(self, rgb: int, effect="smooth", duration=500):
+        return self._call("set_rgb", [rgb, effect, duration])
+
+    def set_scene(self, mode: str, value: int, brightness: int):
+        """Set light and brightness together, turning the bulb on if necessary."""
+        return self._call("set_scene", [mode, value, brightness])
+
     def toggle(self):
         return self._call("toggle", [])
 
 
-def discover_ssdp(timeout=3):
-    """Real Yeelight discovery protocol. Requires being on the same L2
-    broadcast domain as the bulb (won't cross a NAT boundary like WSL2's)."""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.settimeout(timeout)
-    found = []
+def _local_addresses():
+    """IPv4 address of each network interface, the default route first."""
+    addresses = []
     try:
-        sock.sendto(SSDP_MSG, (SSDP_ADDR, SSDP_PORT))
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        addresses.append(_default_address())
+    except OSError:
+        pass
+    try:
+        addresses += socket.gethostbyname_ex(socket.gethostname())[2]
+    except OSError:
+        pass
+    return [ip for ip in dict.fromkeys(addresses) if not ip.startswith("127.")]
+
+
+def discover_ssdp(timeout=3, stop=None):
+    """Real Yeelight discovery protocol. Requires being on the same L2
+    broadcast domain as the bulb (won't cross a NAT boundary like WSL2's).
+
+    Yields (ip, port) as each reply arrives. The search goes out on every
+    interface: with a VPN or virtual adapter, the default one may be wrong."""
+    sockets = []
+    seen = set()
+    try:
+        for address in _local_addresses():
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sockets.append(sock)
             try:
-                data, _ = sock.recvfrom(2048)
-            except socket.timeout:
-                break
-            text = data.decode(errors="replace")
-            for line in text.split("\r\n"):
-                if line.lower().startswith("location:"):
-                    loc = line.split(":", 1)[1].strip().replace("yeelight://", "")
-                    ip, port = loc.split(":")
-                    found.append((ip, int(port)))
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(address))
+            except OSError:
+                sockets.pop().close()
+        if not sockets:
+            return
+        start = time.monotonic()
+        # UDP can get lost, so repeat the search a few times.
+        sends = [0, 0.3, 1]
+        while (elapsed := time.monotonic() - start) < timeout and not (stop and stop.is_set()):
+            if sends and elapsed >= sends[0]:
+                sends.pop(0)
+                for sock in sockets:
+                    try:
+                        sock.sendto(SSDP_MSG, (SSDP_ADDR, SSDP_PORT))
+                    except OSError:
+                        pass
+            for sock in select.select(sockets, [], [], 0.1)[0]:
+                try:
+                    found = _parse_location(sock.recvfrom(2048)[0])
+                except (OSError, ValueError):
+                    continue
+                if found and found not in seen:
+                    seen.add(found)
+                    yield found
     finally:
-        sock.close()
-    return found
+        for sock in sockets:
+            sock.close()
 
 
-def discover_scan(subnet=None, port=YEELIGHT_PORT, timeout=1.0, workers=50):
-    """Fallback: probe every host on the /24 for the open control port."""
+def _parse_location(data):
+    for line in data.decode(errors="replace").split("\r\n"):
+        if line.lower().startswith("location:"):
+            ip, port = line.split(":", 1)[1].strip().replace("yeelight://", "").split(":")
+            return ip, int(port)
+    return None
+
+
+def discover_scan(subnet=None, port=YEELIGHT_PORT, timeout=1.0, workers=128, stop=None):
+    """Fallback: probe every host on the /24 for the open control port.
+
+    Yields each IP as soon as it answers."""
     if subnet is None:
         subnet = _guess_local_subnet()
-    network = ipaddress.ip_network(subnet, strict=False)
+    hosts = queue.SimpleQueue()
+    for ip in ipaddress.ip_network(subnet, strict=False).hosts():
+        hosts.put(str(ip))
+    workers = min(workers, hosts.qsize())
+    found = queue.SimpleQueue()
 
-    def check(ip):
-        ip = str(ip)
+    def work():
+        while not (stop and stop.is_set()):
+            try:
+                ip = hosts.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                with socket.create_connection((ip, port), timeout=timeout):
+                    found.put(ip)
+            except OSError:
+                pass
+        found.put(None)
+
+    # Unlike an executor's threads, daemon threads never delay the exit.
+    for started in range(workers):
         try:
-            with socket.create_connection((ip, port), timeout=timeout):
-                return ip
-        except OSError:
-            return None
+            threading.Thread(target=work, daemon=True).start()
+        except RuntimeError:  # Out of threads: the ones running cover the queue.
+            if not started:
+                raise
+            workers = started
+            break
+    while workers:
+        ip = found.get()
+        if ip is None:
+            workers -= 1
+        else:
+            yield ip
 
-    found = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-        for result in ex.map(check, network.hosts()):
-            if result:
-                found.append(result)
-    return found
+
+def _default_address():
+    # Connecting a UDP socket only picks the route, it sends nothing.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect(("8.8.8.8", 80))
+        return s.getsockname()[0]
 
 
 def _guess_local_subnet():
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.settimeout(2)
+    return f"{_default_address().rpartition('.')[0]}.0/24"
+
+
+def _answers(address):
+    Yeelight(*address).get_prop("power")
+    return address
+
+
+def find_bulb(subnet=None, *, cached=None, scan=True, probe=_answers):
+    """Try the cached address, SSDP and a port scan, and return what probe
+    returns for the first address where it succeeds."""
+    if subnet is not None:
+        ipaddress.ip_network(subnet, strict=False)  # Reject a typo right away.
+    events = queue.SimpleQueue()
+    stop = threading.Event()
+    seen = set()
+    running = 0
+    last_error = None
+
+    def spawn(work):
+        nonlocal running
+        running += 1
+
+        def run():
+            error = None
+            try:
+                work()
+            except Exception as caught:
+                error = caught
+            events.put(("ended", error))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def check(address):
+        if address in seen:
+            return
+        seen.add(address)
+
+        def attempt():
+            try:
+                result = probe(address)
+            except Exception:
+                seen.discard(address)  # Another source may find it again.
+                raise
+            events.put(("found", result))
+
+        spawn(attempt)
+
+    def search_ssdp():
+        for address in discover_ssdp(stop=stop):
+            events.put(("candidate", address))
+
+    def search_ports():
+        if not stop.wait(SCAN_DELAY):
+            for ip in discover_scan(subnet=subnet, stop=stop):
+                events.put(("candidate", (ip, YEELIGHT_PORT)))
+
+    discovering = False
     try:
-        s.connect(("8.8.8.8", 80))
-        local_ip = s.getsockname()[0]
+        if cached is not None:
+            check(cached)
+        while running or not discovering:
+            event = value = None
+            if running:
+                try:
+                    event, value = events.get(timeout=None if discovering else CACHE_HEAD_START)
+                except queue.Empty:
+                    pass
+            if event == "found":
+                return value
+            if event == "candidate":
+                check(value)
+            elif event == "ended":
+                running -= 1
+                last_error = value or last_error
+            if not discovering:
+                discovering = True
+                spawn(search_ssdp)
+                if scan:
+                    spawn(search_ports)
     finally:
-        s.close()
-    parts = local_ip.split(".")
-    return f"{'.'.join(parts[:3])}.0/24"
-
-
-def find_bulb(subnet=None):
-    for ip, port in discover_ssdp():
-        return ip, port
-    for ip in discover_scan(subnet=subnet):
-        return ip, YEELIGHT_PORT
-    raise RuntimeError("No Yeelight bulb found (tried SSDP and port scan)")
+        stop.set()
+    raise RuntimeError("No Yeelight bulb found (tried SSDP and port scan)") from last_error
 
 
 def main():
