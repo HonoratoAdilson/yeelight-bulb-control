@@ -7,6 +7,7 @@ VSVersionInfo(
             StringStruct("FileDescription", "Yeelight Control"),
             StringStruct("FileVersion", "1.1.0"),
             StringStruct("InternalName", "YeelightControl"),
+            StringStruct("LegalCopyright", "Copyright (c) 2026 Adilson. Licença MIT."),
             StringStruct("OriginalFilename", "YeelightControl.exe"),
             StringStruct("ProductName", "Yeelight Control"),
             StringStruct("ProductVersion", "1.1.0"),

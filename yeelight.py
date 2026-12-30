@@ -11,7 +11,7 @@ Usage:
     python3 yeelight.py off
     python3 yeelight.py toggle
     python3 yeelight.py --subnet 192.168.1.0/24 on
-    python3 yeelight.py --ip 192.168.1.107 on
+    python3 yeelight.py --ip 192.168.1.50 on
 """
 
 import argparse
